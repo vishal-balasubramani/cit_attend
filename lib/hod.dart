@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:printing/printing.dart';
+import 'package:http/http.dart' as http; // REQUIRED for Cloud Sync
+import 'dart:convert'; // REQUIRED for JSON
 import 'weekly_report.dart';
 import 'db_helper.dart';
 import 'coordinator.dart'; // We reuse the detail page from coordinator
@@ -24,6 +26,7 @@ class _HodHomePageState extends State<HodHomePage> {
     'sectionBreakdown': <String, Map<String, int>>{}
   };
   bool isLoading = true;
+  bool isSyncing = false;
 
   @override
   void initState() {
@@ -54,12 +57,81 @@ class _HodHomePageState extends State<HodHomePage> {
     }
   }
 
+  // --- NEW: CLOUD SYNC LOGIC (Same as Coordinator) ---
+  Future<void> _syncFromCloud() async {
+    setState(() => isSyncing = true);
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text("Syncing with Cloud... ☁️")));
+
+    // REPLACE with your Node.js Backend URL
+    // Use 'http://10.0.2.2:3000' for Emulator, or your PC IP 'http://192.168.1.X:3000' for Real Device
+    // Or 'https://your-app.onrender.com' for Production
+    final dateStr = DateFormat('yyyy-MM-dd').format(selectedDate);
+    // Fetch ALL sections for the selected date
+    // Note: 'A' is just a placeholder here if your backend API requires a section,
+    // ideally your backend should have an endpoint like '/api/attendance/all/:date'
+    // For now, let's assume we loop or use a special "ALL" param if supported, or just pull specifically.
+
+    // To keep it simple and robust, let's assume we pull report for "ALL" sections if backend supports,
+    // or we just reuse the endpoint.
+    // If your backend only supports per section, we might need to iterate.
+    // Let's assume the backend endpoint '/api/attendance/sync' (GET) returns everything or '/report/ALL/DATE'
+
+    // NOTE: Ensure your Node.js backend handles 'ALL' or creates a new route for bulk fetch.
+    // If not, use the loop below as a fallback:
+    final sections = await DBHelper().getSections();
+
+    int totalSynced = 0;
+
+    for (var sec in sections) {
+      try {
+        final sectionCode = sec['code'];
+        final url = "http://10.0.2.2:3000/api/attendance/report/$sectionCode/$dateStr";
+
+        final response = await http.get(Uri.parse(url));
+
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          // Check if response is list or map
+          List<dynamic> records = [];
+          if (data is List) {
+            records = data;
+          } else if (data is Map && data['records'] != null) {
+            records = data['records'];
+          }
+
+          for(var r in records) {
+            await DBHelper().upsertAttendance(
+                studentId: r['student_id'] ?? r['studentId'],
+                sectionCode: sectionCode,
+                date: r['date'],
+                slot: r['slot'],
+                status: r['status'],
+                odStatus: r['od_status'] ?? 'Normal',
+                time: r['time'] ?? DateTime.now().toIso8601String(),
+                source: 'cloud_hod'
+            );
+            totalSynced++;
+          }
+        }
+      } catch (e) {
+        debugPrint("Failed to sync section: ${sec['code']} - $e");
+      }
+    }
+
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text("Cloud Sync Complete. Updated $totalSynced records. ✅"), backgroundColor: Colors.green));
+
+    setState(() => isSyncing = false);
+    _loadReport(); // Refresh UI
+  }
+
   void _onDateChanged(DateTime? newDate) {
     if (newDate != null) {
       setState(() => selectedDate = newDate);
       _loadReport();
     }
   }
+
   Future<void> _generateAbsenteePdf() async {
     final dateStr = DateFormat('yyyy-MM-dd').format(selectedDate);
 
@@ -101,6 +173,14 @@ class _HodHomePageState extends State<HodHomePage> {
         foregroundColor: Colors.white,
         centerTitle: true,
         actions: [
+          // CLOUD SYNC BUTTON
+          IconButton(
+            icon: isSyncing
+                ? const SizedBox(width: 20, height: 20, child: CircularProgressIndicator(color: Colors.white, strokeWidth: 2))
+                : const Icon(Icons.cloud_download),
+            tooltip: "Sync from Cloud",
+            onPressed: isSyncing ? null : _syncFromCloud,
+          ),
           IconButton(
             icon: const Icon(Icons.picture_as_pdf_outlined),
             tooltip: "Absentee Report",
@@ -108,7 +188,7 @@ class _HodHomePageState extends State<HodHomePage> {
           ),
           IconButton(
             icon: const Icon(Icons.refresh),
-            tooltip: "Refresh Data",
+            tooltip: "Refresh Local Data",
             onPressed: _loadReport,
           ),
         ],

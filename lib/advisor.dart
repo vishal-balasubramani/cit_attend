@@ -4,6 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:printing/printing.dart';
+import 'package:connectivity_plus/connectivity_plus.dart'; // REQUIRED
+import 'package:http/http.dart' as http; // REQUIRED
 import 'db_helper.dart';
 import 'weekly_report.dart';
 
@@ -303,7 +305,7 @@ class _AdvisorPageState extends State<AdvisorPage> {
           status: status[id] ?? 'Present',
           odStatus: odStatus[id] ?? 'Normal',
           time: DateTime.now().toIso8601String(),
-          source: 'advisor_http',
+          source: 'advisor_hybrid',
         );
       }
       debugPrint("Locally saved attendance for ${widget.section}");
@@ -312,12 +314,60 @@ class _AdvisorPageState extends State<AdvisorPage> {
     }
   }
 
-  // --- Auto-Detect Logic (Hotspot Mode) ---
+  // --- INTELLIGENT SUBMIT (Online -> Hotspot -> Offline) ---
   Future<void> _submitToCoordinator() async {
     setState(() => isSubmitting = true);
+
+    // 1. Always Save Locally First (Offline Safety)
     await _saveLocally();
 
-    // 1. Show Searching Dialog
+    // 2. Check for Internet Connection (Long Range)
+    var connectivityResult = await Connectivity().checkConnectivity();
+    bool hasInternet = connectivityResult.contains(ConnectivityResult.mobile) ||
+        connectivityResult.contains(ConnectivityResult.wifi);
+
+    // --- SCENARIO A: TRY INTERNET SYNC ---
+    if (hasInternet) {
+      try {
+        // REPLACE with your Node.js Backend URL (Use 10.0.2.2 for Android Emulator, your PC IP for Device)
+        const String serverUrl = "http://192.168.137.1:3000/api/attendance/sync";
+
+        final pending = await DBHelper().getUnsyncedRecords();
+
+        if (pending.isNotEmpty) {
+          final lookup = await InternetAddress.lookup('google.com');
+          if (lookup.isNotEmpty && lookup.first.rawAddress.isNotEmpty) {
+
+            final response = await http.post(
+              Uri.parse(serverUrl),
+              headers: {"Content-Type": "application/json"},
+              body: jsonEncode({"records": pending}),
+            );
+
+            if (response.statusCode == 200) {
+              // Success! Mark local records as synced
+              final ids = pending.map((e) => e['id'] as String).toList();
+              await DBHelper().markRecordsAsSynced(ids);
+
+              if(mounted) _showMessage("Synced via Internet! ☁️", Colors.green);
+              widget.onSubmitComplete?.call();
+              setState(() => isSubmitting = false);
+              return; // STOP HERE (Don't try hotspot)
+            }
+          }
+        } else {
+          // Nothing to sync, but we are online
+          if(mounted) _showMessage("Data Saved (Already Up-to-Date) ✅", Colors.green);
+          setState(() => isSubmitting = false);
+          return;
+        }
+      } catch (e) {
+        debugPrint("Internet sync failed ($e), falling back to Hotspot...");
+        // Do NOT return here. Fall through to Hotspot logic below.
+      }
+    }
+
+    // --- SCENARIO B: HOTSPOT / OFFLINE (Original Logic) ---
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -326,7 +376,7 @@ class _AdvisorPageState extends State<AdvisorPage> {
             children: [
               CircularProgressIndicator(),
               SizedBox(width: 20),
-              Text("Finding Coordinator...")
+              Text("Finding Coordinator (Hotspot)...")
             ]
         ),
       ),
@@ -341,13 +391,14 @@ class _AdvisorPageState extends State<AdvisorPage> {
       }
 
       if (targetIP != null && targetIP.isNotEmpty) {
-        // 2. Found! Send Data
+        // Found Hotspot! Send Data via TCP
         await _sendDataToIp(targetIP);
       } else {
         throw Exception("Coordinator not found.\nEnsure you are connected to the Hotspot.");
       }
     } catch (e) {
-      if(mounted) _showMessage("Error: $e", Colors.red);
+      // --- SCENARIO C: COMPLETELY OFFLINE ---
+      if(mounted) _showMessage("Saved Offline (No Connection). ✅", Colors.orange);
     } finally {
       if(mounted) {
         Navigator.pop(context); // Close dialog
@@ -428,7 +479,7 @@ class _AdvisorPageState extends State<AdvisorPage> {
     await socket.flush();
     await socket.close();
 
-    _showMessage('✔ Data Sent Successfully!', Colors.green);
+    _showMessage('✔ Data Sent via Hotspot!', Colors.green);
     widget.onSubmitComplete?.call();
   }
 

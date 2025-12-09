@@ -367,7 +367,7 @@ class DBHelper {
         'time': time,
         'source': source,
         'created_at': now,
-        'synced': 0,
+        'synced': 0, // Default to 0 (Unsynced)
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
@@ -508,5 +508,33 @@ class DBHelper {
       'password': 'pass123',
       'role': 'hod'
     });
+  }
+
+  // ---------------------------------------------------------------------------
+  // NEW METHODS FOR ONLINE SYNC
+  // ---------------------------------------------------------------------------
+
+  /// 1. Get all records where 'synced' is 0 or null
+  Future<List<Map<String, dynamic>>> getUnsyncedRecords() async {
+    final db = await database;
+    return await db.query(
+      'attendance_records',
+      where: 'synced IS NULL OR synced = 0',
+    );
+  }
+
+  /// 2. Mark specific records as synced (synced = 1)
+  Future<void> markRecordsAsSynced(List<String> ids) async {
+    final db = await database;
+    final batch = db.batch();
+    for (var id in ids) {
+      batch.update(
+        'attendance_records',
+        {'synced': 1},
+        where: 'id = ?',
+        whereArgs: [id],
+      );
+    }
+    await batch.commit(noResult: true);
   }
 }

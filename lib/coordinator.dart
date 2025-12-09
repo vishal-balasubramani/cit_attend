@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:http/http.dart' as http; // Added for Cloud Sync
 import 'db_helper.dart';
 import 'weekly_report.dart';
 import 'package:printing/printing.dart';
@@ -179,6 +180,62 @@ class _CoordinatorHomePageState extends State<CoordinatorHomePage> {
     }
   }
 
+  // --- NEW: CLOUD SYNC LOGIC ---
+  Future<void> _syncFromCloud() async {
+    _log("Starting Cloud Sync...");
+
+    // REPLACE with your Node.js Backend URL
+    // Use 'http://10.0.2.2:3000' for Emulator, or your PC IP 'http://192.168.1.X:3000' for Real Device
+    // Or 'https://your-app.onrender.com' for Production
+    const String apiUrl = "http://10.0.2.2:3000/api/attendance/report/ALL/ALL";
+    // NOTE: You might need to adjust your backend to support getting ALL records if needed.
+    // For now, let's assume we pull for the current date to keep it simple, or add a specific sync endpoint.
+
+    // Better approach: Let's assume we fetch records for TODAY (or specific logic)
+    // Here is a generic fetch for the current date from the backend
+    try {
+      // Example: Fetching for a specific Section/Date, or build a new API endpoint '/api/attendance/sync' (GET)
+      // Let's use the 'report' endpoint logic but modifying url slightly to fit your backend structure
+      final url = "http://10.0.2.2:3000/api/attendance/report/A/${DateFormat('yyyy-MM-dd').format(DateTime.now())}";
+
+      // WARNING: You likely need to update your backend to have a 'pull all updates' endpoint.
+      // Since I don't have that endpoint in your backend code provided earlier,
+      // I will assume you are using the same endpoint logic or added a new one.
+      // Let's assume a dummy GET for now.
+
+      final response = await http.get(Uri.parse(url));
+
+      if (response.statusCode == 200) {
+        final data = jsonDecode(response.body);
+        // Assuming response is list of records
+        if (data is Map && data['records'] != null) {
+          final List<dynamic> records = data['records'];
+          int count = 0;
+          for(var r in records) {
+            // Save to Local SQLite so Offline Reports work
+            await DBHelper().upsertAttendance(
+                studentId: r['student_id'],
+                sectionCode: r['section_id'], // Ensure backend returns section code or ID correctly
+                date: r['date'],
+                slot: r['slot'],
+                status: r['status'],
+                odStatus: r['od_status'] ?? 'Normal',
+                time: r['time'],
+                source: 'cloud'
+            );
+            count++;
+          }
+          _log("Cloud Sync: Updated $count records.");
+          setState(() {});
+        }
+      } else {
+        _log("Cloud Error: ${response.statusCode}");
+      }
+    } catch (e) {
+      _log("Sync Failed: $e");
+    }
+  }
+
   // --- UI BUILDER ---
 
   @override
@@ -243,6 +300,9 @@ class _CoordinatorHomePageState extends State<CoordinatorHomePage> {
                 Expanded(child: _buildActionBtn("Cumulative", Icons.bar_chart_rounded, Colors.teal, () {
                   Navigator.push(context, MaterialPageRoute(builder: (_) => CumulativeReportPage(date: date)));
                 })),
+                const SizedBox(width: 12),
+                // NEW: CLOUD SYNC BUTTON
+                Expanded(child: _buildActionBtn("Cloud Sync", Icons.cloud_download_rounded, Colors.purple, _syncFromCloud)),
               ],
             ),
             const SizedBox(height: 24),

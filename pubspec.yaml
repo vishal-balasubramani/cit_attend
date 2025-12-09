@@ -26,6 +26,8 @@ dependencies:
   network_info_plus: ^4.1.0
   wifi_direct_plugin: ^0.1.6
   flutter_p2p_connection: ^1.0.3
+  connectivity_plus: ^6.0.0
+
 
 
 
